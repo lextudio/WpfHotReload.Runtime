@@ -23,6 +23,7 @@ public static partial class WpfHotReloadAgent
     private static readonly Dictionary<int, WeakReference<DependencyObject>> _liveElements = new();
     private static int _nextLiveId;
     private static Adorner? _liveHighlight;
+    private static string _liveHighlightId = string.Empty;
 
     // What the IDE polls to know that the tree has to be read again
     private static UIElement? _liveLayoutProbe;
@@ -37,7 +38,10 @@ public static partial class WpfHotReloadAgent
     private static string LiveTreeCore(PipeRequest request) => request.Action switch
     {
         "tree" => LiveTree(),
-        "poll" => LivePoll(),
+        "poll" => LivePoll(request.Query),
+        "pickStart" => LivePickStart(),
+        "pickCancel" => LivePickCancel(),
+        "pickAt" => LivePickAt(request.Query, request.Value),
         "properties" => LiveProperties(request.Query),
         "setProperty" => LiveSetProperty(request.Query, request.Property, request.Value),
         "highlight" => LiveHighlight(request.Query),
@@ -55,20 +59,32 @@ public static partial class WpfHotReloadAgent
         return id;
     }
 
+    private static DependencyObject? LiveElementOrNull(string? id)
+        => int.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var key)
+            && _liveElements.TryGetValue(key, out var reference) && reference.TryGetTarget(out var element) ? element : null;
+
     private static DependencyObject LiveElement(string? id)
+        => LiveElementOrNull(id) ?? throw new ArgumentException("no live element " + id);
+
+    /// <summary>
+    /// The roots of the tree: the application's windows, without the agent's own, then what is shown in a window that is not a
+    /// Window: an open popup (menu, drop-down, tooltip) or WPF content that another framework hosts
+    /// </summary>
+    private static List<DependencyObject> LiveRoots()
     {
-        if (int.TryParse(id, NumberStyles.Integer, CultureInfo.InvariantCulture, out var key)
-            && _liveElements.TryGetValue(key, out var reference) && reference.TryGetTarget(out var element))
+        var roots = Application.Current.Windows.OfType<Window>().Where(window => window is not HotReloadOverlayWindow).Cast<DependencyObject>().ToList();
+        foreach (var source in PresentationSource.CurrentSources.OfType<PresentationSource>())
         {
-            return element;
+            // OpenAvalon lists a window's source twice: as its own kind and as the HwndSource around it
+            if (source.CheckAccess() && !source.IsDisposed && source.RootVisual is UIElement { IsVisible: true } root and not Window
+                && !roots.Contains(root))
+            {
+                roots.Add(root);
+            }
         }
 
-        throw new ArgumentException("no live element " + id);
+        return roots;
     }
-
-    /// <summary>The roots of the tree: the application's windows, without the agent's own</summary>
-    private static List<DependencyObject> LiveRoots()
-        => Application.Current.Windows.OfType<Window>().Where(window => window is not HotReloadOverlayWindow).Cast<DependencyObject>().ToList();
 
     /// <summary>The elements under one, without the outline this agent draws</summary>
     private static IEnumerable<DependencyObject> LiveChildren(DependencyObject element)
@@ -148,11 +164,17 @@ public static partial class WpfHotReloadAgent
         }
     }
 
-    /// <summary>{"version"}: asked about once a second while the IDE shows the tree, so it is cheap and not logged</summary>
-    private static string LivePoll()
-        => "{\"version\":" + LiveTreeVersion().ToString(CultureInfo.InvariantCulture) + "}";
+    /// <summary>
+    /// {"version"} and the state of a pick: asked about once a second while the IDE shows the tree, and more often while it picks,
+    /// so it is cheap and not logged
+    /// </summary>
+    private static string LivePoll(string? query)
+        => "{\"version\":" + LiveTreeVersion().ToString(CultureInfo.InvariantCulture) + LivePickState(query) + "}";
 
-    /// <summary>{"version", "windows":[node]}, a node being {id, type, name, file, line, column, children}</summary>
+    /// <summary>
+    /// {"version", "windows":[node]}, a node being {id, type, name, file, line, column, children}; a root that is no Window
+    /// also has "popup":true
+    /// </summary>
     private static string LiveTree()
     {
         var json = new StringBuilder("{\"version\":").Append(LiveTreeVersion().ToString(CultureInfo.InvariantCulture)).Append(",\"windows\":[");
@@ -185,6 +207,11 @@ public static partial class WpfHotReloadAgent
             JsonProperty(json, "file", source.File);
             json.Append(",\"line\":").Append(source.Line.ToString(CultureInfo.InvariantCulture));
             json.Append(",\"column\":").Append(source.Column.ToString(CultureInfo.InvariantCulture));
+        }
+
+        if (element is not Window && VisualTreeHelper.GetParent(element) is null)
+        {
+            json.Append(",\"popup\":true");
         }
 
         json.Append(",\"children\":[");
@@ -391,6 +418,7 @@ public static partial class WpfHotReloadAgent
         {
             AdornerLayer.GetAdornerLayer(_liveHighlight.AdornedElement)?.Remove(_liveHighlight);
             _liveHighlight = null;
+            _liveHighlightId = string.Empty;
         }
 
         if (string.IsNullOrEmpty(id))
@@ -404,6 +432,7 @@ public static partial class WpfHotReloadAgent
         }
 
         _liveHighlight = new LiveHighlightAdorner(element);
+        _liveHighlightId = id!;
         layer.Add(_liveHighlight);
         return "{\"highlighted\":true}";
     }

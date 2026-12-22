@@ -643,7 +643,7 @@ public static partial class WpfHotReloadAgent
                     }
                     else if (string.Equals(request.Kind, "liveTree", StringComparison.Ordinal))
                     {
-                        // The Live Visual Tree and Live Property Explorer: tree, poll, properties, setProperty, highlight
+                        // The Live Visual Tree and Live Property Explorer: tree, poll, properties, setProperty, highlight, pick*
                         var app = Application.Current;
                         if (app is null)
                         {
