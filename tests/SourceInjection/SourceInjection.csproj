@@ -15,5 +15,6 @@
     <Compile Include="..\..\ReferenceEqualityComparer.cs" Link="ReferenceEqualityComparer.cs" />
     <Compile Include="..\..\StartupHook.cs" Link="StartupHook.cs" />
     <Compile Include="..\..\WpfHotReloadAgent.cs" Link="WpfHotReloadAgent.cs" />
+    <Compile Include="..\..\WpfHotReloadAgent.LiveTree.cs" Link="WpfHotReloadAgent.LiveTree.cs" />
   </ItemGroup>
 </Project>

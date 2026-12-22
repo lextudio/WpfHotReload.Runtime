@@ -34,7 +34,7 @@ using System.Xml;
 
 namespace WpfHotReload.Runtime;
 
-public static class WpfHotReloadAgent
+public static partial class WpfHotReloadAgent
 {
     private static readonly object LogSync = new();
     private static volatile bool _pipeListenerRunning;
@@ -636,6 +636,20 @@ public static class WpfHotReloadAgent
                             }
                         }
                     }
+                    else if (string.Equals(request.Kind, "liveTree", StringComparison.Ordinal))
+                    {
+                        // The Live Visual Tree and Live Property Explorer: tree, properties, setProperty, highlight
+                        var app = Application.Current;
+                        if (app is null)
+                        {
+                            result = "error: no current WPF application";
+                        }
+                        else
+                        {
+                            result = "ok";
+                            responseValue = app.Dispatcher.Invoke(() => LiveTreeCore(request));
+                        }
+                    }
                     else if (string.Equals(request.Kind, "runUpdateHandlers", StringComparison.Ordinal))
                     {
                         // A debugger applied the delta (ICorDebugModule2::ApplyChanges), which runs no
@@ -809,6 +823,8 @@ public static class WpfHotReloadAgent
         public string? ChangeKind { get; set; }
         public List<PropertyChangeInfo>? PropertyChanges { get; set; }
         public string? Query { get; set; }
+        public string? Property { get; set; }
+        public string? Value { get; set; }
         public string? XNorm { get; set; }
         public string? YNorm { get; set; }
 		public string? Mvid { get; set; }
@@ -1824,6 +1840,8 @@ public static class WpfHotReloadAgent
                     case "previousXamlText": request.PreviousXamlText = value; break;
                     case "changeKind": request.ChangeKind = value; break;
                     case "query": request.Query = value; break;
+                    case "property": request.Property = value; break;
+                    case "value": request.Value = value; break;
                     case "xNorm": request.XNorm = value; break;
                     case "yNorm": request.YNorm = value; break;
                     // propertyChanges is an array — skip in the simple Framework parser.

@@ -15,5 +15,7 @@
              Link="WpfHotReload.Runtime\StartupHook.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\contentFiles\any\any\WpfHotReload.Runtime\WpfHotReloadAgent.cs"
              Link="WpfHotReload.Runtime\WpfHotReloadAgent.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)..\contentFiles\any\any\WpfHotReload.Runtime\WpfHotReloadAgent.LiveTree.cs"
+             Link="WpfHotReload.Runtime\WpfHotReloadAgent.LiveTree.cs" />
   </ItemGroup>
 </Project>
