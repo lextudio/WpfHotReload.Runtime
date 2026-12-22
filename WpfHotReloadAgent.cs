@@ -534,15 +534,19 @@ public static partial class WpfHotReloadAgent
     private static void PipeListenerLoop(string pipeName, CancellationToken ct)
     {
         Log($"PipeListenerLoop started, pipe={pipeName}");
+
+        // The IDE polls the live visual tree about once a second: those requests are not logged. What is logged before a
+        // request is read goes by the one before it.
+        var quiet = false;
         while (!ct.IsCancellationRequested)
         {
             try
             {
                 using var server = new NamedPipeServerStream(
                     pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte);
-                Log("Waiting for connection...");
+                if (!quiet) Log("Waiting for connection...");
                 server.WaitForConnection();
-                Log("Client connected");
+                if (!quiet) Log("Client connected");
 
                 // Inject the overlay toolbar on first connection (if not already injected).
                 EnsureOverlayInjected();
@@ -550,9 +554,10 @@ public static partial class WpfHotReloadAgent
                 using var reader = new StreamReader(server, new UTF8Encoding(false));
                 using var writer = new StreamWriter(server, new UTF8Encoding(false)) { AutoFlush = true };
 
-                Log("Reading line...");
+                if (!quiet) Log("Reading line...");
                 var line = reader.ReadLine();
-                Log($"Read line: {(line is null ? "(null)" : line.Substring(0, Math.Min(line.Length, 100)))}");
+                quiet = line is { Length: < 200 } && line.Contains("\"liveTree\"") && line.Contains("\"poll\"");
+                if (!quiet) Log($"Read line: {(line is null ? "(null)" : line.Substring(0, Math.Min(line.Length, 100)))}");
                 if (line is null)
                 {
                     continue;
@@ -638,7 +643,7 @@ public static partial class WpfHotReloadAgent
                     }
                     else if (string.Equals(request.Kind, "liveTree", StringComparison.Ordinal))
                     {
-                        // The Live Visual Tree and Live Property Explorer: tree, properties, setProperty, highlight
+                        // The Live Visual Tree and Live Property Explorer: tree, poll, properties, setProperty, highlight
                         var app = Application.Current;
                         if (app is null)
                         {
@@ -707,9 +712,9 @@ public static partial class WpfHotReloadAgent
                     Log($"Exception: {result}");
                 }
 
-                Log("Writing response...");
+                if (!quiet) Log("Writing response...");
                 writer.WriteLine(SerializePipeResponse(result, responseValue));
-                Log("Response written");
+                if (!quiet) Log("Response written");
             }
             catch (OperationCanceledException)
             {

@@ -24,12 +24,20 @@ public static partial class WpfHotReloadAgent
     private static int _nextLiveId;
     private static Adorner? _liveHighlight;
 
+    // What the IDE polls to know that the tree has to be read again
+    private static UIElement? _liveLayoutProbe;
+    private static bool _liveTreeDirty = true;
+    private static long _liveRootsHash;
+    private static long _liveTreeHash;
+    private static int _liveTreeVersion;
+
     // A runaway tree (a virtualizing list turned off over thousands of items) still answers
     private const int LiveTreeNodeLimit = 20000;
 
     private static string LiveTreeCore(PipeRequest request) => request.Action switch
     {
         "tree" => LiveTree(),
+        "poll" => LivePoll(),
         "properties" => LiveProperties(request.Query),
         "setProperty" => LiveSetProperty(request.Query, request.Property, request.Value),
         "highlight" => LiveHighlight(request.Query),
@@ -58,25 +66,100 @@ public static partial class WpfHotReloadAgent
         throw new ArgumentException("no live element " + id);
     }
 
-    /// <summary>{"windows":[node]}, a node being {id, type, name, file, line, column, children}</summary>
-    private static string LiveTree()
+    /// <summary>The roots of the tree: the application's windows, without the agent's own</summary>
+    private static List<DependencyObject> LiveRoots()
+        => Application.Current.Windows.OfType<Window>().Where(window => window is not HotReloadOverlayWindow).Cast<DependencyObject>().ToList();
+
+    /// <summary>The elements under one, without the outline this agent draws</summary>
+    private static IEnumerable<DependencyObject> LiveChildren(DependencyObject element)
     {
-        // Forget what died, so the table does not grow with every refresh of a changing tree
+        var count = element is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetChildrenCount(element) : 0;
+        for (var i = 0; i < count; i++)
+        {
+            if (VisualTreeHelper.GetChild(element, i) is { } child and not LiveHighlightAdorner)
+            {
+                yield return child;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A number that grows when the tree has changed since the last request. An element that comes or goes makes WPF lay out its
+    /// window, so the tree is only walked after a layout (of any element of this thread) or when a window opened or closed.
+    /// </summary>
+    private static int LiveTreeVersion()
+    {
+        if (_liveLayoutProbe is null)
+        {
+            _liveLayoutProbe = new UIElement();
+            _liveLayoutProbe.LayoutUpdated += (_, _) => _liveTreeDirty = true;
+        }
+
+        var roots = LiveRoots();
+        var hash = roots.Aggregate(17L, (sum, root) => unchecked(sum * 31 + LiveId(root)));
+        if (!_liveTreeDirty && hash == _liveRootsHash)
+        {
+            return _liveTreeVersion;
+        }
+
+        _liveTreeDirty = false;
+        _liveRootsHash = hash;
+
+        // Forget what died, so the table does not grow with every change of the tree
         foreach (var dead in _liveElements.Where(pair => !pair.Value.TryGetTarget(out _)).Select(pair => pair.Key).ToList())
         {
             _liveElements.Remove(dead);
         }
 
-        var json = new StringBuilder("{\"windows\":[");
         var count = 0;
-        var first = true;
-        foreach (var window in Application.Current.Windows.OfType<Window>())
+        foreach (var root in roots)
         {
-            if (window is HotReloadOverlayWindow)
+            HashLiveNode(root, ref hash, ref count);
+        }
+
+        if (_liveTreeVersion == 0 || hash != _liveTreeHash)
+        {
+            _liveTreeHash = hash;
+            _liveTreeVersion++;
+        }
+
+        return _liveTreeVersion;
+    }
+
+    private static void HashLiveNode(DependencyObject element, ref long hash, ref int count)
+    {
+        count++;
+        unchecked
+        {
+            hash = hash * 31 + LiveId(element);
+            hash = hash * 31 + (element is FrameworkElement { Name.Length: > 0 } named ? named.Name.GetHashCode() : 0);
+            foreach (var child in LiveChildren(element))
             {
-                continue;
+                if (count >= LiveTreeNodeLimit)
+                {
+                    break;
+                }
+
+                HashLiveNode(child, ref hash, ref count);
             }
 
+            // The end of the children, so an element that moves to its parent's level is a change
+            hash = hash * 31 + 1;
+        }
+    }
+
+    /// <summary>{"version"}: asked about once a second while the IDE shows the tree, so it is cheap and not logged</summary>
+    private static string LivePoll()
+        => "{\"version\":" + LiveTreeVersion().ToString(CultureInfo.InvariantCulture) + "}";
+
+    /// <summary>{"version", "windows":[node]}, a node being {id, type, name, file, line, column, children}</summary>
+    private static string LiveTree()
+    {
+        var json = new StringBuilder("{\"version\":").Append(LiveTreeVersion().ToString(CultureInfo.InvariantCulture)).Append(",\"windows\":[");
+        var count = 0;
+        var first = true;
+        foreach (var window in LiveRoots())
+        {
             if (!first) json.Append(',');
             first = false;
             WriteLiveNode(json, window, ref count);
@@ -105,11 +188,17 @@ public static partial class WpfHotReloadAgent
         }
 
         json.Append(",\"children\":[");
-        var children = element is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetChildrenCount(element) : 0;
-        for (var i = 0; i < children && count < LiveTreeNodeLimit; i++)
+        var first = true;
+        foreach (var child in LiveChildren(element))
         {
-            if (i > 0) json.Append(',');
-            WriteLiveNode(json, VisualTreeHelper.GetChild(element, i), ref count);
+            if (count >= LiveTreeNodeLimit)
+            {
+                break;
+            }
+
+            if (!first) json.Append(',');
+            first = false;
+            WriteLiveNode(json, child, ref count);
         }
 
         json.Append("]}");
